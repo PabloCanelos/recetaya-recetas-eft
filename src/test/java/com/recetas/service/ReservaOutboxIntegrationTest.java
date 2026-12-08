@@ -13,6 +13,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -36,7 +37,7 @@ import static org.mockito.Mockito.*;
 class ReservaOutboxIntegrationTest {
     @Autowired RecetaController controller;
     @Autowired RecetaService recetas;
-    @Autowired ReservaOutboxRepository outbox;
+    @MockitoSpyBean ReservaOutboxRepository outbox;
     @Autowired JdbcTemplate jdbc;
     @Autowired JsonMapper mapper;
     @Autowired TransactionTemplate transaction;
@@ -56,6 +57,18 @@ class ReservaOutboxIntegrationTest {
                 SELECT COUNT(*) FROM reserva_outbox o
                 LEFT JOIN recetas r ON r.id=o.receta_id WHERE r.id IS NULL
                 """, Long.class));
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void falloDeInsercionDelOutboxRevierteLaReceta() {
+        String paciente = "EFT fallo de escritura " + UUID.randomUUID();
+        var falla = new org.springframework.dao.DataIntegrityViolationException("fallo de escritura simulado");
+        doThrow(falla).when(outbox).crear(anyInt(), anyString());
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+                () -> recetas.crearReceta(dto(paciente)));
+        assertEquals(0L, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM recetas WHERE paciente_nombre = ?", Long.class, paciente));
         verifyNoInteractions(publisher);
     }
 
