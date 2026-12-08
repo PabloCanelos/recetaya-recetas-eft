@@ -7,13 +7,11 @@ import com.recetas.entity.DetalleRecetaEntity;
 import com.recetas.entity.EstadoReceta;
 import com.recetas.entity.RecetaEntity;
 import com.recetas.repository.RecetaRepository;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import com.recetas.repository.ReservaOutboxRepository;
+import tools.jackson.databind.json.JsonMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -22,19 +20,20 @@ import java.util.List;
 @Service
 public class RecetaService {
 
-    private static final Logger log = LoggerFactory.getLogger(RecetaService.class);
-
     private final RecetaRepository recetaRepository;
-    private final ReservaStockPublisher reservaStockPublisher;
+    private final ReservaOutboxRepository outbox;
+    private final JsonMapper jsonMapper;
     private final String urlColaSqs;
 
     public RecetaService(
             RecetaRepository recetaRepository,
-            ReservaStockPublisher reservaStockPublisher,
+            ReservaOutboxRepository outbox,
+            JsonMapper jsonMapper,
             @Value("${aws.sqs.reserva-url:}") String urlColaSqs) {
 
         this.recetaRepository = recetaRepository;
-        this.reservaStockPublisher = reservaStockPublisher;
+        this.outbox = outbox;
+        this.jsonMapper = jsonMapper;
         this.urlColaSqs = urlColaSqs;
     }
 
@@ -54,6 +53,14 @@ public class RecetaService {
 
     @Transactional
     public RecetaEntity crearReceta(RecetaRequestDTO request) {
+
+        if (!urlColaSqs.isBlank() && (request.getIdSucursal() == null || request.getIdSucursal() <= 0
+                || request.getDetalles() == null || request.getDetalles().size() != 1
+                || request.getDetalles().getFirst() == null
+                || request.getDetalles().getFirst().getIdMedicamento() == null
+                || request.getDetalles().getFirst().getIdMedicamento() <= 0)) {
+            throw new IllegalArgumentException("La reserva requiere sucursal y exactamente un medicamento");
+        }
 
         RecetaEntity receta = new RecetaEntity();
         receta.setIdMedico(request.getIdMedico());
@@ -89,21 +96,7 @@ public class RecetaService {
             solicitud.setIdSucursal(guardada.getIdSucursal());
             solicitud.setMedicamentos(new ArrayList<>(request.getDetalles()));
 
-            // Solo publica después de confirmar la transacción de MySQL.
-            TransactionSynchronizationManager.registerSynchronization(
-                    new TransactionSynchronization() {
-                        @Override
-                        public void afterCommit() {
-                            try {
-                                reservaStockPublisher.publicarReserva(solicitud);
-                                log.info("Solicitud de reserva enviada a SQS para receta {}", guardada.getId());
-                            } catch (RuntimeException e) {
-                                // La receta permanece guardada como PENDIENTE_RESERVA.
-                                log.error("No se pudo publicar en SQS la receta {}", guardada.getId(), e);
-                            }
-                        }
-                    }
-            );
+            outbox.crear(guardada.getId(), jsonMapper.writeValueAsString(solicitud));
         }
 
         return guardada;
@@ -142,12 +135,15 @@ public class RecetaService {
         return recetaRepository.save(receta);
     }
 
+    @Transactional
     public boolean eliminarReceta(Integer id) {
-
-        if (!recetaRepository.existsById(id)) {
+        RecetaEntity receta = recetaRepository.findById(id).orElse(null);
+        if (receta == null) {
             return false;
         }
-
+        if (!urlColaSqs.isBlank() && EstadoReceta.PENDIENTE_RESERVA.equals(receta.getEstado()) && outbox.existe(id)) {
+            throw new IllegalStateException("La receta aún tiene una solicitud de reserva pendiente");
+        }
         recetaRepository.deleteById(id);
         return true;
     }

@@ -47,6 +47,7 @@ jobs:
       - name: Compilar y ejecutar pruebas con MySQL
         env:
           SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/recetaya_ci
+          RECETAYA_OUTBOX_TEST_DB: 'true'
           SPRING_DATASOURCE_USERNAME: recetaya_ci
           SPRING_DATASOURCE_PASSWORD: recetaya-ci
         run: bash ./mvnw --batch-mode --no-transfer-progress verify

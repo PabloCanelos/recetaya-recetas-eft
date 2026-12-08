@@ -89,7 +89,12 @@ public class RecetaController {
     @DeleteMapping("/{id}")
     public ResponseEntity<?> eliminarReceta(@PathVariable Integer id) {
 
-        boolean eliminada = recetaService.eliminarReceta(id);
+        boolean eliminada;
+        try {
+            eliminada = recetaService.eliminarReceta(id);
+        } catch (IllegalStateException error) {
+            return ResponseEntity.status(409).body(error.getMessage());
+        }
 
         if (!eliminada) {
             return ResponseEntity.notFound().build();
